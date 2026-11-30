@@ -12,17 +12,14 @@ from pathlib import Path
 
 from pygments import format as format_tokens
 from pygments.formatters import TerminalTrueColorFormatter
-from pygments.lexers import TextLexer, get_lexer_by_name, get_lexer_for_filename
+from pygments.lexers import TextLexer, get_lexer_for_filename
 from pygments.util import ClassNotFound
 from wcwidth import wcwidth, wcswidth
 
 RESET = "\033[0m"
 DIM = "\033[2;90m"
 CYAN = "\033[36m"
-COMMIT_COLORS = tuple(
-    f"\033[{index}m"
-    for index in (91, 92, 93, 94, 95, 96)
-)
+COMMIT_COLORS = tuple(f"\033[{index}m" for index in range(91, 97))
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 HEADER = re.compile(r"^([0-9a-f]{40,64}) \d+ (\d+)(?: \d+)?$")
 GIT_MODES = ("none", "git", "gb", "gcc")
@@ -133,14 +130,10 @@ def shorten(text, width):
     return result + "…"
 
 
-def select_lexer(filename, text, language):
+def select_lexer(filename, text):
     try:
-        if language:
-            return get_lexer_by_name(language)
         return get_lexer_for_filename(filename, text)
     except ClassNotFound:
-        if language:
-            raise ValueError(f"unknown language: {language}") from None
         return TextLexer()
 
 
@@ -225,9 +218,7 @@ def render(text, filename, args, authors, colored, output, comments=None, commit
     text = text.replace("\r\n", "\n")
     text = safe_text(text).expandtabs(4)
 
-    clean_authors = {}
-    for number, author in authors.items():
-        clean_authors[number] = safe_text(author)
+    clean_authors = {number: safe_text(author) for number, author in authors.items()}
 
     comments = comments or {}
     commits = commits or {}
@@ -241,19 +232,15 @@ def render(text, filename, args, authors, colored, output, comments=None, commit
             set(commits.values()) | {commit for commit, _ in comments.values()}
         )
 
-    lexer = select_lexer(filename, text, args.language)
-    formatter = None
-    if colored:
-        formatter = TerminalTrueColorFormatter(style=args.theme)
+    lexer = select_lexer(filename, text)
+    formatter = TerminalTrueColorFormatter(style=args.theme) if colored else None
 
     line_count = text.count("\n")
     if text and not text.endswith("\n"):
         line_count += 1
     number_width = len(str(max(1, line_count)))
 
-    terminal_width = args.width
-    if not terminal_width:
-        terminal_width = shutil.get_terminal_size(fallback=(80, 24)).columns
+    terminal_width = args.width or shutil.get_terminal_size(fallback=(80, 24)).columns
 
     block_authors = args.git_blocks or args.git_comments_colored
     code_width, author_width, comment_width = get_columns(
@@ -357,11 +344,10 @@ def main(argv=None):
         epilog="Set the saved Git display: neocat --git set-default {none,git,gb,gcc}",
         allow_abbrev=False,
     )
-    parser.add_argument("files", nargs="*", metavar="FILE", help="files to print; FILE N prints first N lines; - reads stdin")
+    parser.add_argument("files", nargs="*", metavar="FILE", help="files to print; FILE N prints first N lines")
     parser.add_argument("--git", "--g", action="store_true", help="show last Git author on each line")
     parser.add_argument("--git-blocks", "--gb", action="store_true", help="show authors once per block with guides, without commit subjects")
-    parser.add_argument("--git-comments-colored", "-gcc", action="store_true", help="color all block guides by commit; show each subject once")
-    parser.add_argument("-l", "--language", help="syntax language for files or stdin")
+    parser.add_argument("--git-comments-colored", "--gcc", action="store_true", help="color all block guides by commit; show each subject once")
     parser.add_argument("--theme", default="dracula", help="Pygments theme (default: dracula)")
     parser.add_argument("--color", choices=("auto", "always", "never"), default="auto")
     parser.add_argument("--width", type=positive_int, help="terminal width in columns (at least 8)")
@@ -386,10 +372,9 @@ def main(argv=None):
         if line_limit < 0:
             parser.error("line count must be nonnegative")
     if not args.files:
-        if sys.stdin.isatty():
-            parser.error("provide a file or pipe input; use '-' to read stdin explicitly")
-        if not sys.stdin.buffer.peek(1):
-            parser.error("provide a file or pipe input; stdin is empty")
+        parser.error("provide at least one file")
+    if "-" in args.files:
+        parser.error("stdin is not supported; provide a file path")
 
     terminal = sys.stdout.isatty()
     decorated = not args.plain and (terminal or args.color == "always")
@@ -405,17 +390,9 @@ def main(argv=None):
     )
     colored = decorated and (args.color == "always" or auto_color)
     status = 0
-    files = args.files
-    if not files:
-        files = ["-"]
-
-    for filename in files:
+    for filename in args.files:
         try:
-            if filename == "-":
-                stream = sys.stdin.buffer
-            else:
-                stream = open(filename, "rb")
-            try:
+            with open(filename, "rb") as stream:
                 if not decorated:
                     if line_limit is None:
                         shutil.copyfileobj(stream, sys.stdout.buffer)
@@ -427,16 +404,13 @@ def main(argv=None):
                     content = stream.read()
                 else:
                     content = b"".join(islice(stream, line_limit))
-            finally:
-                if filename != "-":
-                    stream.close()
             text = content.decode("utf-8")
             if "\x00" in text:
                 raise ValueError("binary file; use --plain to copy its bytes")
             authors = {}
             comments = {}
             commits = {}
-            if (args.git or args.git_blocks or args.git_comments_colored) and filename != "-":
+            if args.git or args.git_blocks or args.git_comments_colored:
                 blame = git_blame(filename, content)
                 authors = {number: info[1] for number, info in blame.items()}
                 if args.git_comments_colored:
